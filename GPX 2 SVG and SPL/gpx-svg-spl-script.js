@@ -8,8 +8,8 @@ function parseTrackPoints(gpxTrackPoints) {
         const lon = parseFloat(trkpt.getAttribute('lon'));
 
         // Get time
-        const timeNode = trkpt.querySelector('time');
-        const time = timeNode ? new Date(timeNode.textContent) : null;
+        const timeNode = Array.from(trkpt.children).find(child => child.localName === 'time' && child.namespaceURI === trkpt.namespaceURI);
+        const time = timeNode ? parseGpxTime(timeNode.textContent) : null;
 
         // Get elevation
         const eleNode = trkpt.getElementsByTagName('ele')[0];
@@ -22,6 +22,45 @@ function parseTrackPoints(gpxTrackPoints) {
             ele: ele
         };
     });
+}
+
+// Accept GPX date-time text, not the loose formats JavaScript's Date also parses.
+function parseGpxTime(text) {
+    const value = text.trim();
+    const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/.exec(value);
+    if (!parts) return null;
+
+    const [year, month, day] = parts.slice(1, 4).map(Number);
+    const calendar = new Date(0);
+    calendar.setUTCFullYear(year, month - 1, day);
+    if (calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) return null;
+
+    // GPS times without an explicit offset are read as UTC, consistently across devices.
+    const time = new Date(/(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? value : value + 'Z');
+    return Number.isFinite(time.getTime()) ? time : null;
+}
+
+function getTimingProblem(trackPoints) {
+    if (trackPoints.some(point => !point.time || !Number.isFinite(point.time.getTime()))) {
+        return 'SPL animation needs a valid timestamp at every point. Export a recorded activity as GPX rather than a planned route. SVG downloads still work.';
+    }
+    for (let i = 1; i < trackPoints.length; i++) {
+        if (trackPoints[i].time < trackPoints[i - 1].time) {
+            return 'SPL animation needs timestamps in chronological order. Export the recording again or select a single recording. SVG downloads still work.';
+        }
+    }
+    if (trackPoints.length < 2 || trackPoints[0].time.getTime() === trackPoints[trackPoints.length - 1].time.getTime()) {
+        return 'SPL animation needs at least two different timestamps. SVG downloads still work.';
+    }
+    return '';
+}
+
+function elapsedSeconds(time, startTime) {
+    return (time - startTime) / 1000;
+}
+
+function frameAtSeconds(seconds, frameRate) {
+    return Math.round(seconds * frameRate);
 }
 
 // Compute haversine distances (in km) between points
@@ -55,16 +94,9 @@ function generateSVG(trackPoints, mainColor, shadowColor, mainWidth, shadowWidth
     // Calculate aspect ratio
     const latRange = maxLat - minLat;
     const lonRange = maxLon - minLon;
-    const aspectRatio = lonRange / latRange;
-
-    // Set default width/height
-    let svgWidth = 1920;
-    let svgHeight = svgWidth / aspectRatio;
-
-    if (svgHeight > 1080) {
-        svgHeight = 1080;
-        svgWidth = svgHeight * aspectRatio;
-    }
+    const scale = Math.min(1920 / lonRange, 1080 / latRange);
+    const svgWidth = lonRange && Number.isFinite(scale) ? lonRange * scale : 1;
+    const svgHeight = latRange && Number.isFinite(scale) ? latRange * scale : 1;
 
     const svgNS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNS, 'svg');
@@ -118,8 +150,8 @@ function generateSVG(trackPoints, mainColor, shadowColor, mainWidth, shadowWidth
     for (const point of trackPoints) {
         const lat = point.lat;
         const lon = point.lon;
-        const x = (lon - minLon) * (svgWidth / lonRange);
-        const y = svgHeight - (lat - minLat) * (svgHeight / latRange);
+        const x = lonRange ? (lon - minLon) * scale : svgWidth / 2;
+        const y = latRange ? svgHeight - (lat - minLat) * scale : svgHeight / 2;
 
         mainPathData += `${x},${y} `;
         shadowPathData += `${x + shadowOffset},${y + shadowOffset} `;
@@ -141,9 +173,7 @@ function generateSPL(trackPoints, frameRate, compressedFrames = null) {
     let pointDistance = 0;
     let prevLat = null;
     let prevLon = null;
-    let prevTime = null;
-    let timeElapsed = 0;
-    const frameRateLocal = parseInt(frameRate, 10);
+    const startTime = trackPoints[0]?.time;
     const splLines = ['DFSP'];
 
     // calculate total distance
@@ -172,25 +202,10 @@ function generateSPL(trackPoints, frameRate, compressedFrames = null) {
 
         prevLat = lat;
         prevLon = lon;
-        let frameIndex;
-
-        if (compressedFrames) {
-            frameIndex = compressedFrames[index];
-        } else {
-            const time = point.time;
-            let timeDiff;
-
-            if (prevTime !== null && time !== null) {
-                timeDiff = (time - prevTime) / 1000;
-            } else {
-                timeDiff = 0;
-            }
-
-            timeElapsed += timeDiff * frameRateLocal;
-            prevTime = time;
-            frameIndex = Math.round(timeElapsed);
-        }
-        const fraction = pointDistance / totalDistance;
+        const frameIndex = compressedFrames
+            ? compressedFrames[index]
+            : frameAtSeconds(elapsedSeconds(point.time, startTime), frameRate);
+        const fraction = totalDistance > 0 ? pointDistance / totalDistance : 0;
         splLines.push(`${frameIndex} ${fraction}`);
         index++;
     }
@@ -292,14 +307,12 @@ function generateElevationSVG(trackPoints, mainColor, shadowColor, mainWidth, sh
 
     let mainPathData = '';
     let shadowPathData = '';
-    const pointCount = trackPoints.length;
-    //const xInc = pointCount > 1 ? svgWidth / (pointCount - 1) : 0; //xInc is different between points based on real distance traveled
     let totalX = 0;
 
     trackPoints.forEach((point, idx) => {
         let eleVal = point.ele;
 
-        const xInc = pointCount > 1 && idx > 0 ? (svgWidth * distanceInKm(trackPoints[idx - 1].lat, trackPoints[idx - 1].lon, point.lat, point.lon)) / totalDistanceKm : 0;
+        const xInc = idx > 0 && totalDistanceKm > 0 ? (svgWidth * distanceInKm(trackPoints[idx - 1].lat, trackPoints[idx - 1].lon, point.lat, point.lon)) / totalDistanceKm : 0;
         totalX += xInc;
         const x = totalX;
         const y = svgHeight - (eleVal - minEle) * (svgHeight / eleRange);
@@ -400,7 +413,6 @@ function generateElevationSVG(trackPoints, mainColor, shadowColor, mainWidth, sh
 }
 
 function generateElevationSPL(trackPoints, frameRate, svgWidth, svgHeight, compressedFrames = null) {
-    const frameRateLocal = parseInt(frameRate, 10);
     const splLines = ['DFSP'];
     const totalPoints = trackPoints.length;
 
@@ -454,26 +466,11 @@ function generateElevationSPL(trackPoints, frameRate, svgWidth, svgHeight, compr
         }
     }
 
-    console.log(svgHeight / eleRange, eleRange, svgHeight, totalDistanceKm);
-
-    // Generate each SPL line
-    let prevTime = null;
-    let timeElapsed = 0;
+    const startTime = trackPoints[0].time;
     for (let i = 0; i < totalPoints; i++) {
-        // Determine frame index
-        let frameIndex;
-        if (compressedFrames) {
-            frameIndex = compressedFrames[i];
-        } else {
-            const point = trackPoints[i];
-            const currTime = point.time;
-            if (prevTime !== null && currTime !== null) {
-                const diff = (currTime - prevTime) / 1000;
-                timeElapsed += diff * frameRateLocal;
-            }
-            prevTime = point.time;
-            frameIndex = Math.round(timeElapsed);
-        }
+        const frameIndex = compressedFrames
+            ? compressedFrames[i]
+            : frameAtSeconds(elapsedSeconds(trackPoints[i].time, startTime), frameRate);
 
         // Compute the fraction mapping distance to pixel length
         let fraction;
@@ -496,7 +493,6 @@ function generateElevationSPL(trackPoints, frameRate, svgWidth, svgHeight, compr
 // indices for each track point and the total new duration in seconds. The
 // frame rate must be supplied by the caller via the frame rate input.
 function computeCompressedFrames(trackPoints, frameRate, pauseThreshold, distanceThreshold, timeGapThreshold) {
-    const frameRateLocal = parseInt(frameRate, 10);
     const len = trackPoints.length;
 
     if (len === 0) {
@@ -509,14 +505,8 @@ function computeCompressedFrames(trackPoints, frameRate, pauseThreshold, distanc
     const idleDistanceThreshold = isNaN(distThresholdMeters) ? 0.0 : distThresholdMeters / 1000; // convert m to km
     const gapThresholdSec = parseFloat(timeGapThreshold);
     // Build an array of original absolute times (seconds relative to start)
-    const originalTimes = new Array(len);
     const baseTime = trackPoints[0].time;
-    originalTimes[0] = 0;
-
-    for (let i = 1; i < len; i++) {
-        const currTime = trackPoints[i].time;
-        originalTimes[i] = (currTime - baseTime) / 1000;
-    }
+    const originalTimes = trackPoints.map(point => elapsedSeconds(point.time, baseTime));
 
     // Copy originalTimes into processedTimes for potential gap smoothing
     const processedTimes = originalTimes.slice();
@@ -656,7 +646,7 @@ function computeCompressedFrames(trackPoints, frameRate, pauseThreshold, distanc
     // Calculate new duration after removing idle segments
     const newDuration = processedTimes[len - 1] - totalRemoved;
     // Convert times to frame indices
-    const compressedFrames = compressedTimes.map(t => Math.round(t * frameRateLocal));
+    const compressedFrames = compressedTimes.map(t => frameAtSeconds(t, frameRate));
 
     return { compressedFrames, newDuration };
 }
@@ -733,20 +723,6 @@ function downloadElevationSPL(splContent, totalDuration) {
     document.body.removeChild(a);
 }
 
-// Calculate total duration from track points
-function calculateTotalDuration(trackPoints) {
-    let totalDuration = 0;
-
-    for (let i = 1; i < trackPoints.length; i++) {
-        const prevTime = trackPoints[i - 1].time;
-        const currentTime = trackPoints[i].time;
-        const timeDiffInSeconds = (currentTime - prevTime) / 1000;
-        totalDuration += timeDiffInSeconds;
-    }
-
-    return totalDuration;
-}
-
 // Format duration as HH-MM-SS-ss
 function formatDuration(durationInSeconds) {
     const hours = Math.floor(durationInSeconds / 3600);
@@ -776,9 +752,9 @@ function generateSlightlyDifferentColor(color) {
     return newHexColor;
 }
 
-// Handle GPX file upload and generate both route and elevation graphics
-function handleFile() {
-    const fileInput = document.getElementById('fileInput');
+// Render both graphics from the selected file without reparsing on styling changes.
+function renderPreviews() {
+    if (!selectedPoints.length) return;
     const svgContainer = document.getElementById('svgContainer');
     const elevationContainer = document.getElementById('elevationContainer');
     // Route parameters
@@ -799,177 +775,143 @@ function handleFile() {
     const altFillColor = document.getElementById('altFillColor').value;
 
     const dotSize = parseInt(document.getElementById('dotSize').value, 10);
-    const file = fileInput.files[0];
 
-    if (file) {
-        const reader = new FileReader();
-        reader.onload = function (e) {
-            const gpxData = e.target.result;
-            const parser = new DOMParser();
-            const xmlDoc = parser.parseFromString(gpxData, 'text/xml');
-            const gpxTrackPoints = xmlDoc.querySelectorAll('trkpt');
-            const trackPoints = parseTrackPoints(gpxTrackPoints);
-            // Route SVG
-            const routeSvg = generateSVG(trackPoints, mainColor, shadowColor, mainWidth, shadowWidth, shadowOffset, dotSize);
-            svgContainer.innerHTML = '';
-            svgContainer.appendChild(routeSvg);
-            // Elevation SVG
-            const elevationSvg = generateElevationSVG(trackPoints, altMainColor, altShadowColor, altMainWidth, altShadowWidth, altShadowOffset, altWidth, altHeight, altShowGrid, altFillColor, dotSize);
-            elevationContainer.innerHTML = '';
-            elevationContainer.appendChild(elevationSvg);
-        };
-        reader.readAsText(file);
-        // Show input controls and containers
-        const labelInputTable = document.getElementById('labelInputTable');
-        labelInputTable.classList.remove('hidden');
-        svgContainer.classList.remove('hidden');
-        elevationContainer.classList.remove('hidden');
-        // Show buttons
-        const svgDownloadButton = document.getElementById('svgDownloadButton');
-        svgDownloadButton.style.display = 'block';
-        const splDownloadButton = document.getElementById('splDownloadButton');
-        splDownloadButton.style.display = 'block';
-        const altSvgButton = document.getElementById('altSvgDownloadButton');
-        const altSplButton = document.getElementById('altSplDownloadButton');
-
-        if (altSvgButton) altSvgButton.style.display = 'block';
-        if (altSplButton) altSplButton.style.display = 'block';
-    }
+    const routeSvg = generateSVG(selectedPoints, mainColor, shadowColor, mainWidth, shadowWidth, shadowOffset, dotSize);
+    const elevationSvg = generateElevationSVG(selectedPoints, altMainColor, altShadowColor, altMainWidth, altShadowWidth, altShadowOffset, altWidth, altHeight, altShowGrid, altFillColor, dotSize);
+    svgContainer.replaceChildren(routeSvg);
+    elevationContainer.replaceChildren(elevationSvg);
 }
 
-// Delay execution of handleFile to prevent rapid re-rendering
+// Delay execution of renderPreviews to prevent rapid re-rendering
 let timeoutId = null;
-function handleFileWithDelay() {
+function renderPreviewsWithDelay() {
     if (timeoutId) {
         clearTimeout(timeoutId);
     }
     timeoutId = setTimeout(() => {
         timeoutId = null;
-        handleFile();
+        renderPreviews();
     }, 100);
 }
 
-// Hook route parameter inputs to handleFileWithDelay
-document.getElementById('mainColor').addEventListener('input', handleFileWithDelay);
-document.getElementById('shadowColor').addEventListener('input', handleFileWithDelay);
-document.getElementById('mainWidth').addEventListener('input', handleFileWithDelay);
-document.getElementById('shadowWidth').addEventListener('input', handleFileWithDelay);
-document.getElementById('shadowOffset').addEventListener('input', handleFileWithDelay);
+// Hook route parameter inputs to renderPreviewsWithDelay
+document.getElementById('mainColor').addEventListener('input', renderPreviewsWithDelay);
+document.getElementById('shadowColor').addEventListener('input', renderPreviewsWithDelay);
+document.getElementById('mainWidth').addEventListener('input', renderPreviewsWithDelay);
+document.getElementById('shadowWidth').addEventListener('input', renderPreviewsWithDelay);
+document.getElementById('shadowOffset').addEventListener('input', renderPreviewsWithDelay);
 
-// Hook elevation parameter inputs to handleFileWithDelay
-document.getElementById('altMainColor').addEventListener('input', handleFileWithDelay);
-document.getElementById('altShadowColor').addEventListener('input', handleFileWithDelay);
-document.getElementById('altMainWidth').addEventListener('input', handleFileWithDelay);
-document.getElementById('altShadowWidth').addEventListener('input', handleFileWithDelay);
-document.getElementById('altShadowOffset').addEventListener('input', handleFileWithDelay);
-document.getElementById('altWidth').addEventListener('input', handleFileWithDelay);
-document.getElementById('altHeight').addEventListener('input', handleFileWithDelay);
-document.getElementById('altShowGrid').addEventListener('change', handleFileWithDelay);
-document.getElementById('altFillColor').addEventListener('input', handleFileWithDelay);
+// Hook elevation parameter inputs to renderPreviewsWithDelay
+document.getElementById('altMainColor').addEventListener('input', renderPreviewsWithDelay);
+document.getElementById('altShadowColor').addEventListener('input', renderPreviewsWithDelay);
+document.getElementById('altMainWidth').addEventListener('input', renderPreviewsWithDelay);
+document.getElementById('altShadowWidth').addEventListener('input', renderPreviewsWithDelay);
+document.getElementById('altShadowOffset').addEventListener('input', renderPreviewsWithDelay);
+document.getElementById('altWidth').addEventListener('input', renderPreviewsWithDelay);
+document.getElementById('altHeight').addEventListener('input', renderPreviewsWithDelay);
+document.getElementById('altShowGrid').addEventListener('change', renderPreviewsWithDelay);
+document.getElementById('altFillColor').addEventListener('input', renderPreviewsWithDelay);
 
-// Hook general parameters to handleFileWithDelay
-document.getElementById('dotSize').addEventListener('input', handleFileWithDelay);
+// Hook general parameters to renderPreviewsWithDelay
+document.getElementById('dotSize').addEventListener('input', renderPreviewsWithDelay);
 
-// Set up route SPL download behaviour
-const splDownloadButton = document.getElementById('splDownloadButton');
-splDownloadButton.addEventListener('click', () => {
-    const fileInput = document.getElementById('fileInput');
-    const file = fileInput.files[0];
-
-    if (file) {
-        const reader = new FileReader();
-        reader.onload = function (e) {
-            const gpxData = e.target.result;
-            const parser = new DOMParser();
-            const xmlDoc = parser.parseFromString(gpxData, 'text/xml');
-            const gpxTrackPoints = xmlDoc.querySelectorAll('trkpt');
-            const trackPoints = parseTrackPoints(gpxTrackPoints);
-            // Determine whether to remove idle segments
-            const removePauses = document.getElementById('removePauses').checked;
-            const threshold = document.getElementById('pauseThreshold').value;
-            const distThreshold = document.getElementById('distanceThreshold').value;
-            const gapThreshold = document.getElementById('timeGapThreshold').value;
-            let compressedFramesInfo = null;
-            let totalDuration;
-
-            if (removePauses) {
-                // Compute compressed frames and adjusted duration using thresholds
-                const frameRate = document.getElementById('frameRate').value;
-                compressedFramesInfo = computeCompressedFrames(trackPoints, frameRate, threshold, distThreshold, gapThreshold);
-                totalDuration = compressedFramesInfo.newDuration;
-            } else {
-                totalDuration = calculateTotalDuration(trackPoints);
-            }
-            const frames = compressedFramesInfo ? compressedFramesInfo.compressedFrames : null;
-            const frameRate = document.getElementById('frameRate').value;
-            const splContent = generateSPL(trackPoints, frameRate, frames);
-            downloadSPL(splContent, totalDuration);
-        };
-        reader.readAsText(file);
-    }
-});
-
-// Set up elevation SPL download behaviour
-const altSplDownloadButton = document.getElementById('altSplDownloadButton');
-altSplDownloadButton.addEventListener('click', () => {
-    const fileInput = document.getElementById('fileInput');
-    const file = fileInput.files[0];
-
-    if (file) {
-        const reader = new FileReader();
-        reader.onload = function (e) {
-            const gpxData = e.target.result;
-            const parser = new DOMParser();
-            const xmlDoc = parser.parseFromString(gpxData, 'text/xml');
-            const gpxTrackPoints = xmlDoc.querySelectorAll('trkpt');
-            const trackPoints = parseTrackPoints(gpxTrackPoints);
-            const removePauses = document.getElementById('removePauses').checked;
-            const threshold = document.getElementById('pauseThreshold').value;
-            const distThreshold = document.getElementById('distanceThreshold').value;
-            const gapThreshold = document.getElementById('timeGapThreshold').value;
-            let compressedFramesInfo = null;
-            let totalDuration;
-
-            if (removePauses) {
-                const frameRate = document.getElementById('frameRate').value;
-                compressedFramesInfo = computeCompressedFrames(trackPoints, frameRate, threshold, distThreshold, gapThreshold);
-                totalDuration = compressedFramesInfo.newDuration;
-            } else {
-                totalDuration = calculateTotalDuration(trackPoints);
-            }
-            const frames = compressedFramesInfo ? compressedFramesInfo.compressedFrames : null;
-            const frameRate = document.getElementById('frameRate').value;
-            // Read elevation graph dimensions from inputs to map distance to pixel positions
-            const altWidthVal = parseFloat(document.getElementById('altWidth').value);
-            const altHeightVal = parseFloat(document.getElementById('altHeight').value);
-            const splContent = generateElevationSPL(trackPoints, frameRate, altWidthVal, altHeightVal, frames);
-            downloadElevationSPL(splContent, totalDuration);
-        };
-        reader.readAsText(file);
-    }
-});
-
-// Hook route SVG download
-const svgDownloadButton = document.getElementById('svgDownloadButton');
-svgDownloadButton.addEventListener('click', () => {
-    downloadSVG();
-});
-
-// Hook elevation SVG download
-const altSvgDownloadButton = document.getElementById('altSvgDownloadButton');
-altSvgDownloadButton.addEventListener('click', () => {
-    downloadElevationSVG();
-});
-
-// Ensure file input hides label when selected
 const fileInput = document.getElementById('fileInput');
 const fileInputLabel = document.getElementById('fileInputLabel');
-fileInput.addEventListener('change', function () {
-    if (fileInput.files.length > 0) {
-        fileInputLabel.style.display = 'none';
-        // Trigger file processing immediately when a file is selected
-        handleFile();
-    } else {
-        fileInputLabel.style.display = 'block';
+const frameRateInput = document.getElementById('frameRate');
+const splDownloadButton = document.getElementById('splDownloadButton');
+const altSplDownloadButton = document.getElementById('altSplDownloadButton');
+const svgDownloadButton = document.getElementById('svgDownloadButton');
+const altSvgDownloadButton = document.getElementById('altSvgDownloadButton');
+const exportStatus = document.getElementById('exportStatus');
+const settingsAndPreviews = ['labelInputTable', 'svgContainer', 'elevationContainer'].map(id => document.getElementById(id));
+
+let selectedPoints = [];
+let timingProblem = '';
+
+function readFrameRate() {
+    const rate = frameRateInput.valueAsNumber;
+    return Number.isFinite(rate) && rate > 0 ? rate : null;
+}
+
+function updateExportStatus() {
+    if (!selectedPoints.length) return;
+    const invalidRate = readFrameRate() === null;
+    const problem = timingProblem || (invalidRate ? 'Enter a video frame rate greater than 0, for example 29.97.' : '');
+    splDownloadButton.disabled = altSplDownloadButton.disabled = Boolean(problem);
+    frameRateInput.setAttribute('aria-invalid', String(invalidRate));
+    exportStatus.textContent = problem;
+}
+
+function setFileReady(ready) {
+    for (const element of settingsAndPreviews) element.classList.toggle('hidden', !ready);
+    for (const button of [svgDownloadButton, altSvgDownloadButton, splDownloadButton, altSplDownloadButton]) {
+        button.hidden = !ready;
     }
+}
+
+function exportSPL(elevation) {
+    const frameRate = readFrameRate();
+    if (!selectedPoints.length || timingProblem || frameRate === null) return;
+    let duration = elapsedSeconds(selectedPoints[selectedPoints.length - 1].time, selectedPoints[0].time);
+    let frames = null;
+    if (document.getElementById('removePauses').checked) {
+        const info = computeCompressedFrames(
+            selectedPoints,
+            frameRate,
+            document.getElementById('pauseThreshold').value,
+            document.getElementById('distanceThreshold').value,
+            document.getElementById('timeGapThreshold').value
+        );
+        duration = info.newDuration;
+        frames = info.compressedFrames;
+    }
+    // Prevent invalid SPL even if an unusually large rate overflows the numeric frame range.
+    if (!Number.isSafeInteger(frameAtSeconds(duration, frameRate))) {
+        exportStatus.textContent = 'That frame rate is too large for this recording. Enter a lower video frame rate.';
+        return;
+    }
+    if (elevation) {
+        const width = parseFloat(document.getElementById('altWidth').value);
+        const height = parseFloat(document.getElementById('altHeight').value);
+        downloadElevationSPL(generateElevationSPL(selectedPoints, frameRate, width, height, frames), duration);
+    } else {
+        downloadSPL(generateSPL(selectedPoints, frameRate, frames), duration);
+    }
+}
+
+fileInput.addEventListener('change', () => {
+    const file = fileInput.files[0];
+    selectedPoints = [];
+    timingProblem = '';
+    setFileReady(false);
+    fileInputLabel.style.display = file ? 'none' : 'block';
+    exportStatus.textContent = file ? 'Reading GPX…' : '';
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+        if (fileInput.files[0] !== file) return;
+        const xml = new DOMParser().parseFromString(reader.result, 'text/xml');
+        const tracks = xml.querySelectorAll('trkpt');
+        const points = parseTrackPoints(tracks.length ? tracks : xml.querySelectorAll('rtept'));
+        if (xml.querySelector('parsererror') || !points.length || points.some(point => !Number.isFinite(point.lat) || !Number.isFinite(point.lon))) {
+            exportStatus.textContent = 'No readable GPX track or route points found. Choose another GPX file.';
+            return;
+        }
+        selectedPoints = points;
+        timingProblem = getTimingProblem(points);
+        renderPreviews();
+        updateExportStatus();
+        setFileReady(true);
+    };
+    reader.onerror = () => {
+        if (fileInput.files[0] === file) exportStatus.textContent = 'Could not read this GPX file. Choose it again or try a different file.';
+    };
+    reader.readAsText(file);
 });
+
+frameRateInput.addEventListener('input', updateExportStatus);
+splDownloadButton.addEventListener('click', () => exportSPL(false));
+altSplDownloadButton.addEventListener('click', () => exportSPL(true));
+svgDownloadButton.addEventListener('click', downloadSVG);
+altSvgDownloadButton.addEventListener('click', downloadElevationSVG);

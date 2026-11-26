@@ -1,0 +1,121 @@
+// Run with a locally installed Playwright: node tests/converter.browser.cjs
+const assert = require('node:assert/strict');
+const { readFile } = require('node:fs/promises');
+const { resolve } = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { chromium } = require('playwright');
+
+function gpx(times, kind = 'track', coords = [[40, -80], [40.001, -79.999], [40.001, -79.999], [40.001, -79.999], [40.002, -79.998]]) {
+    const pointTag = kind === 'route' ? 'rtept' : 'trkpt';
+    const points = times.map((time, i) => {
+        const [lat, lon] = coords[i];
+        const stamp = typeof time === 'number' ? new Date(Date.UTC(2025, 0, 1) + time * 1000).toISOString() : time;
+        return `<${pointTag} lat="${lat}" lon="${lon}"><ele>${100 + i * 10}</ele>${stamp === null ? '' : `<time>${stamp}</time>`}</${pointTag}>`;
+    }).join('');
+    const geometry = kind === 'route' ? `<rte>${points}</rte>` : `<trk><trkseg>${points}</trkseg></trk>`;
+    return `<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">${geometry}</gpx>`;
+}
+
+let downloadCount = 0;
+async function download(page, id) {
+    // Chromium throttles bursts of download requests; a human-paced pause keeps
+    // this matrix from conflating browser behavior with converter behavior.
+    if (downloadCount > 0 && downloadCount % 8 === 0) {
+        await new Promise(resolve => setTimeout(resolve, 1100));
+    }
+    downloadCount++;
+    const [file] = await Promise.all([page.waitForEvent('download'), page.locator(id).click()]);
+    return { name: file.suggestedFilename(), text: await readFile(await file.path(), 'utf8') };
+}
+
+async function run() {
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+    try {
+        const page = await browser.newPage({ acceptDownloads: true });
+        const errors = [];
+        page.setDefaultTimeout(5000);
+        page.on('pageerror', error => errors.push(error.message));
+        await page.goto(pathToFileURL(resolve(__dirname, '../index.html')).href);
+        await page.getByRole('link', { name: 'GPX to SVG/SPL Tool' }).click();
+        const fileInput = page.locator('#fileInput');
+        const status = page.locator('#exportStatus');
+        const fps = page.locator('#frameRate');
+        const routeSpl = '#splDownloadButton';
+        const elevationSpl = '#altSplDownloadButton';
+        const routeSvg = '#svgDownloadButton';
+        const elevationSvg = '#altSvgDownloadButton';
+        const upload = async (source, hasGeometry = true) => {
+            await fileInput.setInputFiles({ name: 'test.gpx', mimeType: 'application/gpx+xml', buffer: Buffer.from(source) });
+            if (hasGeometry) {
+                await page.locator(routeSvg).waitFor({ state: 'visible' });
+                await page.locator(elevationSvg).waitFor({ state: 'visible' });
+            } else {
+                await page.getByText(/No readable GPX/).waitFor();
+                assert.equal(await page.locator(routeSvg).isVisible(), false);
+            }
+        };
+        await upload(gpx([0, 10, 20, 50, 1000]));
+        assert.equal(await status.textContent(), '');
+        await page.locator('#timeGapThreshold').fill('0');
+        for (const rate of [29.97, 23.976, 30]) {
+            await fps.fill(String(rate));
+            assert.equal(await fps.evaluate(input => input.checkValidity()), true);
+            for (const compress of [false, true]) {
+                await page.locator('#removePauses').setChecked(compress);
+                for (const button of [routeSpl, elevationSpl]) {
+                    const { name, text } = await download(page, button);
+                    const [header, ...rows] = text.split('\n');
+                    assert.equal(header, 'DFSP');
+                    const values = rows.map(row => row.split(' ').map(Number));
+                    assert.ok(values.every(([frame, fraction]) => Number.isInteger(frame) && Number.isFinite(fraction)));
+                    const seconds = compress ? [0, 10, 20, 20, 970] : [0, 10, 20, 50, 1000];
+                    assert.deepEqual(values.map(([frame]) => frame), seconds.map(sec => Math.round(sec * rate)));
+                    assert.match(name, compress ? /00-16-10-00/ : /00-16-40-00/);
+                }
+            }
+        }
+        await fps.fill('');
+        assert.match(await status.textContent(), /greater than 0/);
+        assert.equal(await page.locator(routeSpl).isDisabled(), true);
+        assert.equal(await page.locator(elevationSpl).isDisabled(), true);
+        await fps.fill('-1');
+        assert.equal(await page.locator(routeSpl).isDisabled(), true);
+        await fps.fill('29.97');
+        assert.equal(await page.locator(routeSpl).isEnabled(), true);
+
+        const cases = [
+            [gpx([null, null], 'route', [[40, -80], [40, -79.999]]), /valid timestamp/],
+            [gpx([null, null, null]), /valid timestamp/],
+            [gpx([0, null, 3]), /valid timestamp/],
+            [gpx([0, 'invalid', 3]), /valid timestamp/],
+            [gpx([0, '2025-02-30T00:00:02Z', 3]), /valid timestamp/],
+            [gpx([0, 3, 2]), /chronological order/],
+            [gpx([0, 0]), /two different timestamps/],
+        ];
+        for (const [source, message] of cases) {
+            await upload(source);
+            assert.match(await status.textContent(), message);
+            for (const button of [routeSpl, elevationSpl]) assert.equal(await page.locator(button).isDisabled(), true);
+            for (const button of [routeSvg, elevationSvg]) {
+                const { text } = await download(page, button);
+                assert.match(text, /<svg/);
+                assert.doesNotMatch(text, /NaN|Infinity/);
+            }
+        }
+        await upload('<gpx><trk>', false);
+        await upload(gpx(['2024-12-31T19:00:00-05:00', 0, 3]));
+        assert.equal(await status.textContent(), '');
+        assert.equal(await page.locator(routeSpl).isEnabled(), true);
+        await page.locator('#removePauses').setChecked(false);
+        const recovered = await download(page, routeSpl);
+        assert.deepEqual(recovered.text.split('\n').slice(1).map(row => Number(row.split(' ')[0])), [0, 0, 90]);
+        assert.deepEqual(errors, []);
+        console.log('PASS: root navigation; 12 timing exports; decimal input; GPX timestamp errors and SVG downloads; malformed file and recovery.');
+    } finally {
+        await browser.close();
+    }
+}
+run().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});

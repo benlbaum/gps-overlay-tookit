@@ -70,7 +70,7 @@
                 <div class="section">
                     <h3>Main Options</h3>
                     <div class="form-row">
-                        <input type="number" id="frameRate" value="60" style="font-weight: bold" />
+                        <input type="number" id="frameRate" value="60" step="any" aria-describedby="exportStatus" style="font-weight: bold" />
                         <label for="frameRate"><strong>Video Frame Rate</strong></label>
                     </div>
                     <div class="form-row">
@@ -147,13 +147,14 @@
         </div>
 
         <!-- Download buttons -->
+        <p id="exportStatus" role="status"></p>
         <div id="buttonContainer">
-            <button id="svgDownloadButton" class="download-button" style="display: none">Download route .svg</button>
-            <button id="splDownloadButton" class="download-button" style="display: none">Download route .spl</button>
-            <button id="altSvgDownloadButton" class="download-button" style="display: none">
+            <button id="svgDownloadButton" class="download-button" hidden>Download route .svg</button>
+            <button id="splDownloadButton" class="download-button" aria-describedby="exportStatus" hidden>Download route .spl</button>
+            <button id="altSvgDownloadButton" class="download-button" hidden>
                 Download elevation .svg
             </button>
-            <button id="altSplDownloadButton" class="download-button" style="display: none">
+            <button id="altSplDownloadButton" class="download-button" aria-describedby="exportStatus" hidden>
                 Download elevation .spl
             </button>
         </div>

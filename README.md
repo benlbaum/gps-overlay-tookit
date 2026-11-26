@@ -11,8 +11,9 @@
   - **SPL** timing files compatible with DaVinci Resolve
 - Customize:
   - Path color, thickness, drop shadow, and offset
-  - Frame rate
+  - Video frame rate (including 23.976 and 29.97 fps)
 - Real-time preview before download
+- For SPL animation, export a **recorded activity** with a timestamp at every GPX point. A planned route without timestamps can still make an SVG.
 
 ### ✂️ GPX Trimmer Tool
 
@@ -25,7 +26,7 @@
 ## 📂 Project Structure
 
 ```
-GPX Suite Website - Rev 0
+GPS Overlay Toolkit
 ├─ GPX 2 SVG and SPL
 │  ├─ gpx-svg-spl-script.js
 │  ├─ gpx-svg-spl-styles.css
@@ -37,9 +38,8 @@ GPX Suite Website - Rev 0
 ├─ images
 │  ├─ YouTube Banner.png
 │  └─ youtube-icon.png
-├─ Main Page
-│  ├─ index.html
-│  └─ main-page-styles.css
+├─ index.html
+├─ main-page-styles.css
 └─ README.md
 ```
 
@@ -48,7 +48,7 @@ GPX Suite Website - Rev 0
 ## 🚀 Getting Started
 
 1. Clone or download the repo
-2. Open `Main Page/index.html` in your browser
+2. Open `index.html` in your browser
 3. Use the tools directly – no installation or internet required (except for map tiles in the Trimmer)
 
 ---
@@ -74,6 +74,22 @@ This project is licensed under the [MIT License](LICENSE).
 If you encounter issues or want to request features:
 
 - Leave a comment on the YouTube channel: [Bikes with Ben](https://www.youtube.com/@bikes-with-ben)
+
+---
+
+## Browser regression test
+
+From the repository root, with Node.js and npm installed:
+
+```sh
+npm install --no-save --package-lock=false playwright
+npx playwright install chromium
+node tests/converter.browser.cjs
+```
+
+The test opens the local home page, uses the converter’s file picker, and checks
+the downloaded SVG and SPL files. To use an already-installed Chromium, set
+`CHROMIUM_PATH` to its executable.
 
 ---
 
