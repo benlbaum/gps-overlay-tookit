@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Make an animated trail-map overlay for ride footage in DaVinci Resolve. Learn which GPX file you need, what to export, and how to check sync.">
+<title>GPS Overlay Toolkit for DaVinci Resolve | Bikes with Ben</title>
+<style>
+:root{color-scheme:dark;--bg:#111617;--paper:#192122;--ink:#f4f8f4;--sub:#b9c8c4;--green:#c8fc83;--line:#40504c;--w:69rem}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.65 system-ui,-apple-system,BlinkMacSystemFont,sans-serif}a{color:var(--green);text-underline-offset:.2em}a:focus-visible,summary:focus-visible{outline:3px solid #fcde88;outline-offset:5px}h1,h2,h3,p{margin:0}h1,h2,h3{line-height:1.15;text-wrap:balance}h1{font-size:clamp(2.7rem,6vw,5.4rem);letter-spacing:-.065em;max-width:10ch}h2{font-size:clamp(1.65rem,3.7vw,2.5rem);letter-spacing:-.035em}h3{font-size:1.16rem}p{max-width:65ch}header,main,footer{width:min(var(--w),calc(100% - 2rem));margin:auto}.bar{min-height:4.25rem;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:1rem;justify-content:space-between}.brand{font-weight:850;letter-spacing:-.04em}.tag,.eyebrow{font-size:.77rem;text-transform:uppercase;letter-spacing:.15em;font-weight:780;color:var(--sub)}.eyebrow{color:var(--green)}.hero{padding:clamp(2.5rem,6vw,5rem) 0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.85fr);gap:clamp(1.5rem,5vw,4.5rem);align-items:center}.hero h1{margin:.5rem 0 1rem}.lede{font-size:clamp(1rem,2vw,1.2rem);color:var(--sub);max-width:37ch}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem 1rem;margin-top:1.4rem}.button{display:inline-flex;align-items:center;min-height:3rem;padding:.55rem 1rem;background:var(--green);color:#111617;text-decoration:none;border-radius:.45rem;font-weight:800}.button:hover{background:#e4ffbf}.textlink{display:inline-flex;align-items:center;min-height:2.75rem;font-weight:650}.demo{margin:0;min-width:0;border:1px solid var(--line);border-radius:1rem;background:var(--paper);overflow:hidden}.demo svg{display:block;width:100%;height:auto}.demo figcaption{border-top:1px solid var(--line);padding:.65rem 1rem;color:var(--sub);font-size:.83rem}.section{border-top:1px solid var(--line);padding:clamp(2rem,5vw,3.5rem) 0}.section h2{margin-bottom:.9rem}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.8rem;list-style:none;padding:0;margin:1.2rem 0 0}.card{background:var(--paper);border:1px solid var(--line);border-radius:.7rem;padding:1.1rem}.card p{margin-top:.65rem;color:var(--sub)}.step{display:block;color:var(--green);font-variant-numeric:tabular-nums;font-weight:800;margin-bottom:.65rem}.notice{margin-top:1rem;padding:1rem 1.2rem;background:#1e2825;border-left:.25rem solid var(--green);border-radius:.35rem}.notice p{margin-top:.38rem;color:var(--sub)}details{border-bottom:1px solid var(--line);max-width:60rem}summary{cursor:pointer;min-height:3rem;padding:.8rem 0;font-weight:740}details p{padding:0 0 1rem;color:var(--sub)}footer{border-top:1px solid var(--line);padding:1rem 0 2rem;color:var(--sub)}.skip{position:absolute;left:1rem;top:.5rem;transform:translateY(-200%);padding:.45rem .7rem;background:#111617;z-index:2}.skip:focus{transform:none}
+@media(max-width:48rem){.hero,.grid{grid-template-columns:1fr}.hero{gap:1.75rem}.demo{max-width:34rem}}@media(max-width:23rem){.tag{display:none}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar"><span class="brand">Bikes with Ben</span><span class="tag">Ride video tools</span></header>
+<main id="main">
+<section class="hero" aria-labelledby="title">
+<div><p class="eyebrow">GPX → DaVinci Resolve</p><h1 id="title">Put the ride on the map.</h1><p class="lede">Turn a recorded ride into a route overlay, with a moving marker that follows your footage in DaVinci Resolve.</p>
+<div class="actions"><a class="button" href="https://gpstool.bikeswithben.com/">Open GPS Overlay Toolkit</a><a class="textlink" href="https://www.youtube.com/watch?v=aRna80ZLObk">Watch Ben’s walkthrough</a></div></div>
+<figure class="demo">
+<svg viewBox="0 0 480 302" role="img" aria-label="Illustration of a winding GPS route with a position marker above an elevation profile.">
+<rect width="480" height="302" fill="#1b2625"/>
+<g fill="none" stroke="#314440" stroke-width="1.5" aria-hidden="true"><path d="M-20 90Q80 17 161 64T317 41t182 6M-26 124Q82 46 161 91t164-22t178 7M-30 154Q87 76 163 119t167-19t180 6M-25 183Q86 107 165 150t170-20t165 3M-25 213Q83 136 164 179t171-23t168 10M0 237q81-71 167-29t173-22t162 12"/></g>
+<path d="M56 176Q80 152 94 161T118 148L125 124Q133 109 151 114L183 127Q200 132 210 116L224 87Q233 71 251 78L273 95Q295 112 311 93L333 66Q343 49 360 64L373 77Q391 93 405 77L426 53" stroke="#121b19" stroke-width="14" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M56 176Q80 152 94 161T118 148L125 124Q133 109 151 114L183 127Q200 132 210 116L224 87Q233 71 251 78L273 95Q295 112 311 93L333 66Q343 49 360 64L373 77Q391 93 405 77L426 53" stroke="#c8fc83" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="56" cy="176" r="6" fill="#c8fc83"/><circle cx="296" cy="103" r="11" fill="#121b19" stroke="#fff" stroke-width="3"/><circle cx="296" cy="103" r="4" fill="#c8fc83"/>
+<rect x="27" y="208" width="426" height="68" rx="10" fill="#111a19" stroke="#40504c"/>
+<path d="M46 258h388" stroke="#40504c"/>
+<path d="m46 254 31-7 25 3 31-12 28 5 34-13 26 10 23-3 28 7 26-14 23 5 31-14 23 6 30-5 19 6" stroke="#c8fc83" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="298" cy="230" r="4" fill="#fff"/>
+</svg><figcaption>Illustration: route line, position marker, and elevation profile.</figcaption></figure>
+</section>
+<section class="section" aria-labelledby="workflow"><p class="eyebrow">Quick start</p><h2 id="workflow">From ride file to overlay</h2>
+<ol class="grid"><li class="card"><span class="step">01</span><h3>Export the recorded ride</h3><p>Export a GPX from the activity you actually recorded, for example from Garmin or Strava. Use a recording rather than a route you drew before the ride.</p></li>
+<li class="card"><span class="step">02</span><h3>Make your files</h3><p>Open the GPX in the toolkit. Use the trimmer if you only need part of the ride. Download the route SVG for the shape and the SPL files for the marker and elevation animation.</p></li>
+<li class="card"><span class="step">03</span><h3>Line it up in Resolve</h3><p>Match the toolkit’s frame rate to your Resolve timeline. Set the overlay start at a recognizable moment and check a second point near the end. <a href="https://www.youtube.com/watch?v=aRna80ZLObk&amp;t=314s">Jump to Resolve setup</a>.</p></li></ol>
+<aside class="notice" aria-label="GPX timestamp requirement"><h3>Making a moving marker? Use a GPS recording.</h3><p>A planned route can give you a static route SVG if it has usable route points. The animation needs a valid timestamp for every recorded track point so it knows when to move.</p></aside>
+</section>
+<section class="section" aria-labelledby="example"><p class="eyebrow">Example</p><h2 id="example">Start with one descent</h2><p>Trim the GPX to the downhill segment, then align the overlay with the moment you roll onto the trail. Check it again at a distinctive turn or at the bottom before exporting the full video.</p></section>
+<section class="section" aria-labelledby="faq"><p class="eyebrow">Troubleshooting</p><h2 id="faq">Before you export</h2>
+<details><summary>Why won’t my route animate?</summary><p>Check that you downloaded a recorded activity, not a planned route or an export that removed timestamps. If you only need the route outline, try the SVG export.</p></details>
+<details><summary>Why does the marker drift out of sync?</summary><p>Check that the GPX timing matches the portion of footage you’re editing. Match the export frame rate to the Resolve timeline and line up both the start and a later landmark. If you cut out stops in the video, remove the corresponding time from the overlay or align each clip separately.</p></details>
+<details><summary>What if the toolkit link doesn’t load?</summary><p>The <a href="https://github.com/benlbaum/gps-overlay-tookit">toolkit source and local-run instructions</a> are on GitHub. You can still follow the workflow in <a href="https://www.youtube.com/watch?v=aRna80ZLObk">Ben’s video</a>.</p></details>
+</section>
+</main>
+<footer>Bikes with Ben · GPS Overlay Toolkit guide</footer>
+</body></html>

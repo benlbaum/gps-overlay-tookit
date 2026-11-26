@@ -96,3 +96,7 @@ h1 {
   font-weight: bold; /* Add bold font weight */
   text-shadow: 0 0 10px rgba(255, 255, 255, 0.308); /* Add the glow effect */
 }
+
+.guide-link {
+  color: #8bceff;
+}
