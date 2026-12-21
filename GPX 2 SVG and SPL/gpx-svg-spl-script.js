@@ -3,7 +3,7 @@ const radians = degrees => degrees * (Math.PI / 180);
 
 // Parse GPX track points into a custom structure for easier access
 function parseTrackPoints(gpxTrackPoints) {
-    return Array.from(gpxTrackPoints).map(trkpt => {
+    const points = Array.from(gpxTrackPoints).map(trkpt => {
         const lat = parseFloat(trkpt.getAttribute('lat'));
         const lon = parseFloat(trkpt.getAttribute('lon'));
 
@@ -13,7 +13,7 @@ function parseTrackPoints(gpxTrackPoints) {
 
         // Get elevation
         const eleNode = trkpt.getElementsByTagName('ele')[0];
-        const ele = eleNode ? parseFloat(eleNode.textContent) : 0;
+        const ele = eleNode ? parseFloat(eleNode.textContent) : NaN;
 
         return {
             lat: lat,
@@ -22,6 +22,25 @@ function parseTrackPoints(gpxTrackPoints) {
             ele: ele
         };
     });
+
+    fillMissingElevations(points);
+
+    return points;
+}
+
+// Fill missing or invalid elevations from the nearest valid neighbour, so they do
+// not draw spikes down to 0 m (and stretch the profile's vertical scale).
+function fillMissingElevations(points) {
+    let lastValid = NaN;
+    for (const point of points) {
+        if (Number.isFinite(point.ele)) lastValid = point.ele;
+        else point.ele = lastValid;
+    }
+    lastValid = NaN;
+    for (let i = points.length - 1; i >= 0; i--) {
+        if (Number.isFinite(points[i].ele)) lastValid = points[i].ele;
+        else points[i].ele = Number.isFinite(lastValid) ? lastValid : 0;
+    }
 }
 
 // Accept GPX date-time text, not the loose formats JavaScript's Date also parses.
@@ -74,29 +93,104 @@ function distanceInKm(lat1, lon1, lat2, lon2) {
     return earthRadius * c;
 }
 
-// Generate SVG for the route path
-function generateSVG(trackPoints, mainColor, shadowColor, mainWidth, shadowWidth, shadowOffset, dotSize = 10) {
-    // Find min and max latitude and longitude
+// --- Shared geometry ---
+//
+// DaVinci Resolve (Fusion) moves the dot along the imported SVG path by a
+// displacement in 0..1 that is measured along the path's *drawn* length. Each SPL
+// key therefore has to hold the arc-length fraction of the drawn polyline at the
+// vertex of that track point. To guarantee this, the SVG and the SPL of each
+// graphic are built from the same layout function, and the SPL fraction is
+// computed from the pixel lengths of exactly that polyline.
+
+// Arc-length fraction (0..1) of the polyline at each vertex
+function arcLengthFractions(xs, ys) {
+    const cumulative = new Array(xs.length).fill(0);
+    for (let i = 1; i < xs.length; i++) {
+        cumulative[i] = cumulative[i - 1] + Math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]);
+    }
+    const total = cumulative[cumulative.length - 1] || 0;
+
+    return cumulative.map(length => (total > 0 ? length / total : 0));
+}
+
+// Pixel layout of the route. Uses an equirectangular projection around the
+// track's mid latitude, so east-west and north-south distances share one scale
+// (raw degrees would stretch east-west segments by 1/cos(latitude)).
+function computeRouteLayout(trackPoints) {
     let minLat = Infinity;
     let maxLat = -Infinity;
     let minLon = Infinity;
     let maxLon = -Infinity;
 
     for (const point of trackPoints) {
-        const lat = point.lat;
-        const lon = point.lon;
-        minLat = Math.min(minLat, lat);
-        maxLat = Math.max(maxLat, lat);
-        minLon = Math.min(minLon, lon);
-        maxLon = Math.max(maxLon, lon);
+        minLat = Math.min(minLat, point.lat);
+        maxLat = Math.max(maxLat, point.lat);
+        minLon = Math.min(minLon, point.lon);
+        maxLon = Math.max(maxLon, point.lon);
     }
 
-    // Calculate aspect ratio
+    const lonScale = Math.cos(radians((minLat + maxLat) / 2));
     const latRange = maxLat - minLat;
-    const lonRange = maxLon - minLon;
+    const lonRange = (maxLon - minLon) * lonScale;
     const scale = Math.min(1920 / lonRange, 1080 / latRange);
-    const svgWidth = lonRange && Number.isFinite(scale) ? lonRange * scale : 1;
-    const svgHeight = latRange && Number.isFinite(scale) ? latRange * scale : 1;
+    const width = lonRange && Number.isFinite(scale) ? lonRange * scale : 1;
+    const height = latRange && Number.isFinite(scale) ? latRange * scale : 1;
+    const x = trackPoints.map(point => (lonRange ? (point.lon - minLon) * lonScale * scale : width / 2));
+    const y = trackPoints.map(point => (latRange ? height - (point.lat - minLat) * scale : height / 2));
+
+    return { width, height, x, y };
+}
+
+// Pixel layout of the elevation profile: x is the travelled distance scaled to the
+// graph width, y is the elevation scaled to the graph height.
+function computeElevationLayout(trackPoints, svgWidth, svgHeight) {
+    let minEle = Infinity;
+    let maxEle = -Infinity;
+    for (const point of trackPoints) {
+        if (point.ele < minEle) minEle = point.ele;
+        if (point.ele > maxEle) maxEle = point.ele;
+    }
+    if (minEle === Infinity || maxEle === -Infinity) {
+        minEle = 0;
+        maxEle = 0;
+    }
+    const eleRange = maxEle - minEle || 1;
+
+    const cumulativeKm = new Array(trackPoints.length).fill(0);
+    for (let i = 1; i < trackPoints.length; i++) {
+        const prev = trackPoints[i - 1];
+        const point = trackPoints[i];
+        cumulativeKm[i] = cumulativeKm[i - 1] + distanceInKm(prev.lat, prev.lon, point.lat, point.lon);
+    }
+    const totalDistanceKm = cumulativeKm[cumulativeKm.length - 1] || 0;
+
+    const x = cumulativeKm.map(km => (totalDistanceKm > 0 ? (svgWidth * km) / totalDistanceKm : 0));
+    const y = trackPoints.map(point => svgHeight - (point.ele - minEle) * (svgHeight / eleRange));
+
+    return { x, y, minEle, maxEle, eleRange, totalDistanceKm };
+}
+
+function splFrameIndex(trackPoints, index, frameRate, compressedFrames) {
+    return compressedFrames
+        ? compressedFrames[index]
+        : frameAtSeconds(elapsedSeconds(trackPoints[index].time, trackPoints[0].time), frameRate);
+}
+
+// Build DFSP content: one key per track point, from its frame and path fraction
+function buildSPL(trackPoints, frameRate, compressedFrames, fractions) {
+    const splLines = ['DFSP'];
+    for (let i = 0; i < trackPoints.length; i++) {
+        splLines.push(`${splFrameIndex(trackPoints, i, frameRate, compressedFrames)} ${fractions[i]}`);
+    }
+
+    return splLines.join('\n');
+}
+
+// Generate SVG for the route path
+function generateSVG(trackPoints, mainColor, shadowColor, mainWidth, shadowWidth, shadowOffset, dotSize = 10) {
+    const layout = computeRouteLayout(trackPoints);
+    const svgWidth = layout.width;
+    const svgHeight = layout.height;
 
     const svgNS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNS, 'svg');
@@ -147,11 +241,9 @@ function generateSVG(trackPoints, mainColor, shadowColor, mainWidth, shadowWidth
     let mainPathData = '';
     let shadowPathData = '';
 
-    for (const point of trackPoints) {
-        const lat = point.lat;
-        const lon = point.lon;
-        const x = lonRange ? (lon - minLon) * scale : svgWidth / 2;
-        const y = latRange ? svgHeight - (lat - minLat) * scale : svgHeight / 2;
+    for (let i = 0; i < trackPoints.length; i++) {
+        const x = layout.x[i];
+        const y = layout.y[i];
 
         mainPathData += `${x},${y} `;
         shadowPathData += `${x + shadowOffset},${y + shadowOffset} `;
@@ -167,72 +259,21 @@ function generateSVG(trackPoints, mainColor, shadowColor, mainWidth, shadowWidth
     return svg;
 }
 
-// Generate SPL for the route path
+// Generate SPL for the route path: each key is the arc-length fraction of the
+// drawn route polyline at the track point's vertex.
 function generateSPL(trackPoints, frameRate, compressedFrames = null) {
-    let totalDistance = 0;
-    let pointDistance = 0;
-    let prevLat = null;
-    let prevLon = null;
-    const startTime = trackPoints[0]?.time;
-    const splLines = ['DFSP'];
+    const layout = computeRouteLayout(trackPoints);
 
-    // calculate total distance
-    for (const point of trackPoints) {
-        const lat = point.lat;
-        const lon = point.lon;
-
-        if (prevLat !== null && prevLon !== null) {
-            totalDistance += distanceInKm(prevLat, prevLon, lat, lon);
-        }
-        prevLat = lat;
-        prevLon = lon;
-    }
-
-    prevLat = null;
-    prevLon = null;
-
-    let index = 0;
-    for (const point of trackPoints) {
-        const lat = point.lat;
-        const lon = point.lon;
-
-        if (prevLat !== null && prevLon !== null) {
-            pointDistance += distanceInKm(prevLat, prevLon, lat, lon);
-        }
-
-        prevLat = lat;
-        prevLon = lon;
-        const frameIndex = compressedFrames
-            ? compressedFrames[index]
-            : frameAtSeconds(elapsedSeconds(point.time, startTime), frameRate);
-        const fraction = totalDistance > 0 ? pointDistance / totalDistance : 0;
-        splLines.push(`${frameIndex} ${fraction}`);
-        index++;
-    }
-
-    return splLines.join('\n');
+    return buildSPL(trackPoints, frameRate, compressedFrames, arcLengthFractions(layout.x, layout.y));
 }
 
 // --- Elevation support functions ---
 
 // Generate SVG for elevation profile
 function generateElevationSVG(trackPoints, mainColor, shadowColor, mainWidth, shadowWidth, shadowOffset, svgWidth, svgHeight, showGrid = false, fillColor = null, dotSize = 10) {
-    let minEle = Infinity;
-    let maxEle = -Infinity;
-
-    trackPoints.forEach(point => {
-        const ele = point.ele;
-
-        if (ele < minEle) minEle = ele;
-        if (ele > maxEle) maxEle = ele;
-    });
-
-    if (minEle === Infinity || maxEle === -Infinity) {
-        minEle = 0;
-        maxEle = 0;
-    }
-
-    const eleRange = maxEle - minEle || 1;
+    const layout = computeElevationLayout(trackPoints, svgWidth, svgHeight);
+    const minEle = layout.minEle;
+    const eleRange = layout.eleRange;
     const svgNS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNS, 'svg');
 
@@ -257,20 +298,8 @@ function generateElevationSVG(trackPoints, mainColor, shadowColor, mainWidth, sh
     // Use a viewBox that includes the computed margin on all sides
     svg.setAttribute('viewBox', `-${margin} -${margin} ${viewBoxWidth} ${viewBoxHeight}`);
 
-    // Determine total distance in km for x-axis labels if grid is shown
-    let totalDistanceKm = 0;
-    let prevLat = null;
-    let prevLon = null;
-    trackPoints.forEach(point => {
-        const lat = point.lat;
-        const lon = point.lon;
-
-        if (prevLat !== null && prevLon !== null) {
-            totalDistanceKm += distanceInKm(prevLat, prevLon, lat, lon);
-        }
-        prevLat = lat;
-        prevLon = lon;
-    });
+    // Total distance in km for x-axis labels
+    const totalDistanceKm = layout.totalDistanceKm;
 
     // Create main path and optionally shadow/fill
     const mainPath = document.createElementNS(svgNS, 'path');
@@ -307,19 +336,14 @@ function generateElevationSVG(trackPoints, mainColor, shadowColor, mainWidth, sh
 
     let mainPathData = '';
     let shadowPathData = '';
-    let totalX = 0;
 
-    trackPoints.forEach((point, idx) => {
-        let eleVal = point.ele;
-
-        const xInc = idx > 0 && totalDistanceKm > 0 ? (svgWidth * distanceInKm(trackPoints[idx - 1].lat, trackPoints[idx - 1].lon, point.lat, point.lon)) / totalDistanceKm : 0;
-        totalX += xInc;
-        const x = totalX;
-        const y = svgHeight - (eleVal - minEle) * (svgHeight / eleRange);
+    for (let i = 0; i < trackPoints.length; i++) {
+        const x = layout.x[i];
+        const y = layout.y[i];
 
         mainPathData += `${x},${y} `;
         shadowPathData += `${x + shadowOffset},${y + shadowOffset} `;
-    });
+    }
 
     mainPath.setAttribute('d', `M ${mainPathData}`);
     shadowPath.setAttribute('d', `M ${shadowPathData}`);
@@ -412,78 +436,14 @@ function generateElevationSVG(trackPoints, mainColor, shadowColor, mainWidth, sh
     return svg;
 }
 
+// Generate SPL for the elevation profile: each key is the arc-length fraction of
+// the drawn elevation polyline at the track point's vertex. Steep sections are
+// longer on screen, so the dot covers more of the curve there without any tuning
+// constant. svgWidth and svgHeight must match the ones used for the SVG.
 function generateElevationSPL(trackPoints, frameRate, svgWidth, svgHeight, compressedFrames = null) {
-    const splLines = ['DFSP'];
-    const totalPoints = trackPoints.length;
+    const layout = computeElevationLayout(trackPoints, svgWidth, svgHeight);
 
-    if (totalPoints < 1) {
-        return splLines.join('\n');
-    }
-
-    // Compute elevation values and min/max to map to pixel height
-    let minEle = Infinity;
-    let maxEle = -Infinity;
-    const eleValues = new Array(totalPoints);
-    for (let i = 0; i < totalPoints; i++) {
-        let val = trackPoints[i].ele;
-        eleValues[i] = val;
-        if (val < minEle) minEle = val;
-        if (val > maxEle) maxEle = val;
-    }
-    const eleRange = maxEle - minEle || 1;
-
-    const cumulativeDistances = new Array(totalPoints).fill(0);
-    const cumulativePathLengths = new Array(totalPoints).fill(0);
-    let totalDistanceKm = 0;
-    let totalPathLength = 0;
-    {
-        let prevLatD = null;
-        let prevLonD = null;
-        let prevEle = null;
-        for (let i = 0; i < totalPoints; i++) {
-            const point = trackPoints[i];
-            const lat = point.lat;
-            const lon = point.lon;
-            const ele = point.ele;
-            if (prevLatD !== null && prevLonD !== null && prevEle !== null) {
-                const dist = distanceInKm(prevLatD, prevLonD, lat, lon);
-                totalDistanceKm += dist;
-                cumulativeDistances[i] = totalDistanceKm;
-
-                const elevDiff = (ele - prevEle) * (svgHeight / eleRange) * 100; // scale elevation difference to pixel space
-
-                const pathDist = Math.sqrt(dist * dist + elevDiff * elevDiff);
-                totalPathLength += pathDist;
-                cumulativePathLengths[i] = totalPathLength;
-            } else {
-                cumulativeDistances[i] = 0;
-                cumulativePathLengths[i] = 0;
-            }
-
-            prevLatD = lat;
-            prevLonD = lon;
-            prevEle = ele;
-        }
-    }
-
-    const startTime = trackPoints[0].time;
-    for (let i = 0; i < totalPoints; i++) {
-        const frameIndex = compressedFrames
-            ? compressedFrames[i]
-            : frameAtSeconds(elapsedSeconds(trackPoints[i].time, startTime), frameRate);
-
-        // Compute the fraction mapping distance to pixel length
-        let fraction;
-        if (totalPathLength > 0) {
-            fraction = cumulativePathLengths[i] / totalPathLength;
-        } else {
-            fraction = 0;
-        }
-
-        splLines.push(`${frameIndex} ${fraction}`);
-    }
-
-    return splLines.join('\n');
+    return buildSPL(trackPoints, frameRate, compressedFrames, arcLengthFractions(layout.x, layout.y));
 }
 
 // Compute compressed frame indices to remove idle (paused) segments from SPL.

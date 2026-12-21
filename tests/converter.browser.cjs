@@ -109,8 +109,25 @@ async function run() {
         await page.locator('#removePauses').setChecked(false);
         const recovered = await download(page, routeSpl);
         assert.deepEqual(recovered.text.split('\n').slice(1).map(row => Number(row.split(' ')[0])), [0, 0, 90]);
+
+        // Dot sync: Resolve moves the dot by arc length along the drawn path, so every
+        // SPL fraction must equal the arc-length fraction of its vertex in the SVG path.
+        // Uneven speed (and an east-west leg) breaks any distance- or index-based mapping.
+        const steps = [[0.0001, 0], [0.0001, 0], [0.002, 0], [0, 0.003], [0.0002, 0.0001], [0.0015, -0.002], [0.00005, 0], [0.001, 0.001]];
+        const syncCoords = steps.reduce((acc, [dlat, dlon]) => [...acc, [acc[acc.length - 1][0] + dlat, acc[acc.length - 1][1] + dlon]], [[50, 14]]);
+        await upload(gpx(syncCoords.map((_, i) => i * 5), 'track', syncCoords));
+        for (const [svgButton, splButton, pathId] of [[elevationSvg, elevationSpl, 'ElevationMainPath'], [routeSvg, routeSpl, 'MainPath']]) {
+            const svgText = (await download(page, svgButton)).text;
+            const pathTag = new RegExp(`<path[^>]*id="${pathId}"[^>]*>`).exec(svgText)[0];
+            const vertices = / d="M ([^"]*)"/.exec(pathTag)[1].trim().split(/\s+/).map(pair => pair.split(',').map(Number));
+            const lengths = vertices.map((_, i) => vertices.slice(1, i + 1).reduce((sum, [x, y], j) => sum + Math.hypot(x - vertices[j][0], y - vertices[j][1]), 0));
+            const fractions = (await download(page, splButton)).text.split('\n').slice(1).map(row => Number(row.split(' ')[1]));
+            assert.equal(fractions.length, vertices.length);
+            fractions.forEach((fraction, i) => assert.ok(Math.abs(fraction - lengths[i] / lengths[lengths.length - 1]) < 1e-9, `${pathId} key ${i}`));
+        }
+
         assert.deepEqual(errors, []);
-        console.log('PASS: root navigation; 12 timing exports; decimal input; GPX timestamp errors and SVG downloads; malformed file and recovery.');
+        console.log('PASS: root navigation; 12 timing exports; decimal input; GPX timestamp errors and SVG downloads; malformed file and recovery; dot sync.');
     } finally {
         await browser.close();
     }
