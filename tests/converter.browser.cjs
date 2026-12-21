@@ -1,17 +1,29 @@
-// Run with a locally installed Playwright: node tests/converter.browser.cjs
+// Browser test of both pages. Run: npm install && npx playwright install chromium && npm run test:browser
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { chromium } = require('playwright');
 
-function gpx(times, kind = 'track', coords = [[40, -80], [40.001, -79.999], [40.001, -79.999], [40.001, -79.999], [40.002, -79.998]]) {
+function gpx(
+    times,
+    kind = 'track',
+    coords = [
+        [40, -80],
+        [40.001, -79.999],
+        [40.001, -79.999],
+        [40.001, -79.999],
+        [40.002, -79.998]
+    ]
+) {
     const pointTag = kind === 'route' ? 'rtept' : 'trkpt';
-    const points = times.map((time, i) => {
-        const [lat, lon] = coords[i];
-        const stamp = typeof time === 'number' ? new Date(Date.UTC(2025, 0, 1) + time * 1000).toISOString() : time;
-        return `<${pointTag} lat="${lat}" lon="${lon}"><ele>${100 + i * 10}</ele>${stamp === null ? '' : `<time>${stamp}</time>`}</${pointTag}>`;
-    }).join('');
+    const points = times
+        .map((time, i) => {
+            const [lat, lon] = coords[i];
+            const stamp = typeof time === 'number' ? new Date(Date.UTC(2025, 0, 1) + time * 1000).toISOString() : time;
+            return `<${pointTag} lat="${lat}" lon="${lon}"><ele>${100 + i * 10}</ele>${stamp === null ? '' : `<time>${stamp}</time>`}</${pointTag}>`;
+        })
+        .join('');
     const geometry = kind === 'route' ? `<rte>${points}</rte>` : `<trk><trkseg>${points}</trkseg></trk>`;
     return `<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">${geometry}</gpx>`;
 }
@@ -69,7 +81,10 @@ async function run() {
                     const values = rows.map(row => row.split(' ').map(Number));
                     assert.ok(values.every(([frame, fraction]) => Number.isInteger(frame) && Number.isFinite(fraction)));
                     const seconds = compress ? [0, 10, 20, 20, 970] : [0, 10, 20, 50, 1000];
-                    assert.deepEqual(values.map(([frame]) => frame), seconds.map(sec => Math.round(sec * rate)));
+                    assert.deepEqual(
+                        values.map(([frame]) => frame),
+                        seconds.map(sec => Math.round(sec * rate))
+                    );
                     assert.match(name, compress ? /00-16-10-00/ : /00-16-40-00/);
                 }
             }
@@ -84,13 +99,19 @@ async function run() {
         assert.equal(await page.locator(routeSpl).isEnabled(), true);
 
         const cases = [
-            [gpx([null, null], 'route', [[40, -80], [40, -79.999]]), /valid timestamp/],
+            [
+                gpx([null, null], 'route', [
+                    [40, -80],
+                    [40, -79.999]
+                ]),
+                /valid timestamp/
+            ],
             [gpx([null, null, null]), /valid timestamp/],
             [gpx([0, null, 3]), /valid timestamp/],
             [gpx([0, 'invalid', 3]), /valid timestamp/],
             [gpx([0, '2025-02-30T00:00:02Z', 3]), /valid timestamp/],
             [gpx([0, 3, 2]), /chronological order/],
-            [gpx([0, 0]), /two different timestamps/],
+            [gpx([0, 0]), /two different timestamps/]
         ];
         for (const [source, message] of cases) {
             await upload(source);
@@ -108,26 +129,104 @@ async function run() {
         assert.equal(await page.locator(routeSpl).isEnabled(), true);
         await page.locator('#removePauses').setChecked(false);
         const recovered = await download(page, routeSpl);
-        assert.deepEqual(recovered.text.split('\n').slice(1).map(row => Number(row.split(' ')[0])), [0, 0, 90]);
+        assert.deepEqual(
+            recovered.text
+                .split('\n')
+                .slice(1)
+                .map(row => Number(row.split(' ')[0])),
+            [0, 0, 90]
+        );
 
         // Dot sync: Resolve moves the dot by arc length along the drawn path, so every
         // SPL fraction must equal the arc-length fraction of its vertex in the SVG path.
         // Uneven speed (and an east-west leg) breaks any distance- or index-based mapping.
-        const steps = [[0.0001, 0], [0.0001, 0], [0.002, 0], [0, 0.003], [0.0002, 0.0001], [0.0015, -0.002], [0.00005, 0], [0.001, 0.001]];
+        const steps = [
+            [0.0001, 0],
+            [0.0001, 0],
+            [0.002, 0],
+            [0, 0.003],
+            [0.0002, 0.0001],
+            [0.0015, -0.002],
+            [0.00005, 0],
+            [0.001, 0.001]
+        ];
         const syncCoords = steps.reduce((acc, [dlat, dlon]) => [...acc, [acc[acc.length - 1][0] + dlat, acc[acc.length - 1][1] + dlon]], [[50, 14]]);
-        await upload(gpx(syncCoords.map((_, i) => i * 5), 'track', syncCoords));
-        for (const [svgButton, splButton, pathId] of [[elevationSvg, elevationSpl, 'ElevationMainPath'], [routeSvg, routeSpl, 'MainPath']]) {
-            const svgText = (await download(page, svgButton)).text;
-            const pathTag = new RegExp(`<path[^>]*id="${pathId}"[^>]*>`).exec(svgText)[0];
-            const vertices = / d="M ([^"]*)"/.exec(pathTag)[1].trim().split(/\s+/).map(pair => pair.split(',').map(Number));
-            const lengths = vertices.map((_, i) => vertices.slice(1, i + 1).reduce((sum, [x, y], j) => sum + Math.hypot(x - vertices[j][0], y - vertices[j][1]), 0));
-            const fractions = (await download(page, splButton)).text.split('\n').slice(1).map(row => Number(row.split(' ')[1]));
-            assert.equal(fractions.length, vertices.length);
-            fractions.forEach((fraction, i) => assert.ok(Math.abs(fraction - lengths[i] / lengths[lengths.length - 1]) < 1e-9, `${pathId} key ${i}`));
-        }
+        const assertDotSync = async label => {
+            for (const [svgButton, splButton, pathId] of [
+                [elevationSvg, elevationSpl, 'ElevationMainPath'],
+                [routeSvg, routeSpl, 'MainPath']
+            ]) {
+                const svgText = (await download(page, svgButton)).text;
+                const pathTag = new RegExp(`<path[^>]*id="${pathId}"[^>]*>`).exec(svgText)[0];
+                const vertices = / d="M ([^"]*)"/
+                    .exec(pathTag)[1]
+                    .trim()
+                    .split(/\s+/)
+                    .map(pair => pair.split(',').map(Number));
+                const lengths = [0];
+                for (let i = 1; i < vertices.length; i++) lengths.push(lengths[i - 1] + Math.hypot(vertices[i][0] - vertices[i - 1][0], vertices[i][1] - vertices[i - 1][1]));
+                const fractions = (await download(page, splButton)).text
+                    .split('\n')
+                    .slice(1)
+                    .map(row => Number(row.split(' ')[1]));
+                assert.equal(fractions.length, vertices.length);
+                fractions.forEach((fraction, i) => assert.ok(Math.abs(fraction - lengths[i] / lengths[lengths.length - 1]) < 1e-9, `${label}: ${pathId} key ${i}`));
+            }
+        };
+        await upload(
+            gpx(
+                syncCoords.map((_, i) => i * 5),
+                'track',
+                syncCoords
+            )
+        );
+        await assertDotSync('uneven steps');
+
+        // The sample ride (1 Hz, stop, steep climb, fast descent, gap, missing elevations),
+        // also with the grid on and a fractional graph size: the preview and the SPL
+        // must use the same size.
+        const sampleRide = await readFile(resolve(__dirname, 'fixtures/sample-ride.gpx'));
+        await fileInput.setInputFiles({ name: 'sample-ride.gpx', mimeType: 'application/gpx+xml', buffer: sampleRide });
+        await page.locator(routeSvg).waitFor({ state: 'visible' });
+        await page.locator('#removePauses').setChecked(true);
+        await assertDotSync('sample ride');
+        await page.locator('#altShowGrid').setChecked(true);
+        await page.locator('#altWidth').fill('1000.5');
+        await page.waitForTimeout(250); // preview re-render is debounced
+        await assertDotSync('sample ride, grid, fractional width');
+        const gridSvg = (await download(page, elevationSvg)).text;
+        assert.match(gridSvg, /<path d="M [\d.]+,[\d.]+ /); // fill path starts with one "M"
+        assert.match(gridSvg, />\d+\.\d km</);
+
+        // GPX Trimmer, with Leaflet replaced by a stub so the test needs no network
+        await page.route(/leaflet\.js|gpx\.min\.js/, route =>
+            route.fulfill({
+                contentType: 'text/javascript',
+                body: `window.mapsCreated = 0;
+                    const layer = { on() { return layer; }, addTo() { return layer; }, getBounds() {} };
+                    window.L = {
+                        map() { window.mapsCreated++; const map = { setView: () => map, removeLayer() {}, fitBounds() {} }; return map; },
+                        tileLayer: () => ({ addTo() {} }),
+                        GPX: function () { return layer; }
+                    };`
+            })
+        );
+        await page.route(/unpkg\.com|tile\.openstreetmap/, route => route.abort());
+        await page.goto(pathToFileURL(resolve(__dirname, '../GPX Trimmer/gpx-trimmer.html')).href);
+        await page.locator('#fileInput').setInputFiles({ name: 'sample-ride.GPX', mimeType: 'application/gpx+xml', buffer: sampleRide });
+        await page.locator('#downloadButton').waitFor({ state: 'visible' });
+        await page.locator('#startTrim').fill('10');
+        await page.locator('#endTrim').fill('50');
+        const trimmed = await download(page, '#downloadButton');
+        const allPoints = sampleRide.toString().match(/<trkpt [^>]*>/g);
+        const keptPoints = trimmed.text.match(/<trkpt [^>]*>/g);
+        assert.equal(trimmed.name, 'sample-ride-trimmed.gpx');
+        assert.deepEqual(keptPoints, allPoints.slice(95, 475));
+        assert.doesNotMatch(trimmed.text, /\n\s*\n/);
+        assert.equal(await page.evaluate(() => window.mapsCreated), 1);
 
         assert.deepEqual(errors, []);
-        console.log('PASS: root navigation; 12 timing exports; decimal input; GPX timestamp errors and SVG downloads; malformed file and recovery; dot sync.');
+        console.log('PASS: root navigation; 12 timing exports; decimal input; GPX timestamp errors and SVG downloads; malformed file and recovery; dot sync incl. sample ride; trimmer.');
     } finally {
         await browser.close();
     }

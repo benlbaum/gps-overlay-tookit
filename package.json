@@ -1,0 +1,15 @@
+{
+    "name": "gps-overlay-toolkit",
+    "private": true,
+    "description": "Browser tools that turn GPX files into DaVinci Resolve overlays",
+    "license": "MIT",
+    "scripts": {
+        "test": "npm run test:unit && npm run test:browser",
+        "test:unit": "node --test tests/core.test.cjs",
+        "test:browser": "node tests/converter.browser.cjs",
+        "fixture": "node tests/fixtures/make-sample-ride.cjs"
+    },
+    "devDependencies": {
+        "playwright": "^1.66.1"
+    }
+}
