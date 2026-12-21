@@ -1,115 +1,88 @@
-let gpxDataGlobal;
-let map;
-let gpxLayer;
-let originalFileName; // Variable to store the original file name
+// GPX Trimmer: preview a GPX file on a map, cut points off its start and end,
+// and download the trimmed file.
 
-document.getElementById('fileInput').addEventListener('change', function () {
-    const file = this.files[0];
+const fileInput = document.getElementById('fileInput');
+const startTrim = document.getElementById('startTrim');
+const endTrim = document.getElementById('endTrim');
+const downloadButton = document.getElementById('downloadButton');
 
-    if (file && file.name.endsWith('.gpx')) {
-        originalFileName = file.name; // Store the original file name
+let sourceDocument = null; // the parsed GPX as loaded
+let originalFileName = '';
+let trimmedGPX = '';
+let map = null;
+let gpxLayer = null;
 
-        const reader = new FileReader();
+// Keep the track points from startPercent to endPercent (of all <trkpt> elements,
+// across every track segment) and return the serialized GPX
+function trimGPX(gpxDocument, startPercent, endPercent) {
+    const trimmed = gpxDocument.cloneNode(true);
+    const points = Array.from(trimmed.getElementsByTagName('trkpt'));
+    const startIndex = Math.floor(points.length * (startPercent / 100));
+    const endIndex = Math.floor(points.length * (endPercent / 100));
 
-        reader.onload = function (e) {
-            gpxDataGlobal = e.target.result; // Store GPX data globally
-            displayGPX(gpxDataGlobal, 0, 100); // Initial display without trimming
+    points.forEach((point, i) => {
+        if (i >= startIndex && i < endIndex) return;
+        // Drop the indentation before the point too, so no blank lines are left behind
+        const before = point.previousSibling;
+        if (before && before.nodeType === Node.TEXT_NODE && !before.textContent.trim()) before.remove();
+        point.remove();
+    });
 
-            // Show the trim controls and download button
-            document.getElementById('trimControls').classList.remove('hidden');
-            document.getElementById('downloadButton').classList.remove('hidden');
-        };
+    return new XMLSerializer().serializeToString(trimmed);
+}
 
-        reader.readAsText(file);
-    } else {
+// The map is created once; later updates only swap the track layer
+function showOnMap(gpx) {
+    if (!map) {
+        map = L.map('map').setView([0, 0], 2);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        }).addTo(map);
+    }
+    if (gpxLayer) map.removeLayer(gpxLayer);
+    gpxLayer = new L.GPX(gpx, { async: true }).on('loaded', event => map.fitBounds(event.target.getBounds())).addTo(map);
+}
+
+function updateTrim() {
+    if (!sourceDocument) return;
+    trimmedGPX = trimGPX(sourceDocument, parseInt(startTrim.value, 10), parseInt(endTrim.value, 10));
+    showOnMap(trimmedGPX);
+}
+
+function downloadTrimmedGPX() {
+    const url = URL.createObjectURL(new Blob([trimmedGPX], { type: 'application/gpx+xml' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = originalFileName.replace(/\.gpx$/i, '-trimmed.gpx');
+    document.body.appendChild(link);
+    link.click();
+    URL.revokeObjectURL(url);
+    link.remove();
+}
+
+fileInput.addEventListener('change', () => {
+    const file = fileInput.files[0];
+    if (!file) return;
+    if (!/\.gpx$/i.test(file.name)) {
         alert('Please upload a valid GPX file.');
-        this.value = ''; // Reset the file input
-    }
-});
-
-function displayGPX(gpxData, startTrimPercent, endTrimPercent) {
-    if (map) {
-        map.remove(); // Remove existing map before creating a new one
+        fileInput.value = '';
+        return;
     }
 
-    map = L.map('map').setView([0, 0], 2);
-
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-    }).addTo(map);
-
-    // Trim the GPX data
-    const trimmedGPX = trimGPX(gpxData, startTrimPercent, endTrimPercent);
-
-    gpxLayer = new L.GPX(trimmedGPX, {
-        async: true
-    })
-        .on('loaded', function (e) {
-            map.fitBounds(e.target.getBounds());
-        })
-        .addTo(map);
-
-    // Enable download button with trimmed GPX data
-    enableDownload(trimmedGPX);
-}
-
-function trimGPX(gpxData, startTrimPercent, endTrimPercent) {
-    const parser = new DOMParser();
-    const xmlDoc = parser.parseFromString(gpxData, 'text/xml');
-    const trackPoints = xmlDoc.querySelectorAll('trkpt');
-    const totalPoints = trackPoints.length;
-
-    const startIndex = Math.floor(totalPoints * (startTrimPercent / 100));
-    const endIndex = Math.floor(totalPoints * (endTrimPercent / 100));
-
-    const trimmedDoc = xmlDoc.cloneNode(true);
-    const trkseg = trimmedDoc.querySelector('trkseg');
-
-    // Remove all track points before the startIndex and after the endIndex
-    for (let i = 0; i < startIndex; i++) {
-        trkseg.removeChild(trkseg.firstChild);
-    }
-    for (let i = trkseg.children.length - 1; i >= endIndex - startIndex; i--) {
-        trkseg.removeChild(trkseg.lastChild);
-    }
-
-    return new XMLSerializer().serializeToString(trimmedDoc);
-}
-
-// Function to enable downloading of the trimmed GPX file
-function enableDownload(trimmedGPX) {
-    const downloadButton = document.getElementById('downloadButton');
-
-    downloadButton.onclick = function () {
-        const blob = new Blob([trimmedGPX], { type: 'application/gpx+xml' });
-
-        // Generate the trimmed file name
-        const trimmedFileName = originalFileName.replace('.gpx', '-trimmed.gpx');
-
-        const url = URL.createObjectURL(blob);
-
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = trimmedFileName; // Use the trimmed file name for download
-        document.body.appendChild(a);
-        a.click();
-
-        // Clean up
-        URL.revokeObjectURL(url);
-        document.body.removeChild(a);
+    const reader = new FileReader();
+    reader.onload = () => {
+        originalFileName = file.name;
+        sourceDocument = new DOMParser().parseFromString(reader.result, 'text/xml');
+        startTrim.value = 0;
+        endTrim.value = 100;
+        updateTrim();
+        document.getElementById('trimControls').classList.remove('hidden');
+        downloadButton.classList.remove('hidden');
     };
-}
-
-// Event listeners for the trim sliders
-document.getElementById('startTrim').addEventListener('input', function () {
-    const startTrimPercent = parseInt(this.value, 10);
-    const endTrimPercent = parseInt(document.getElementById('endTrim').value, 10);
-    displayGPX(gpxDataGlobal, startTrimPercent, endTrimPercent);
+    reader.readAsText(file);
 });
 
-document.getElementById('endTrim').addEventListener('input', function () {
-    const endTrimPercent = parseInt(this.value, 10);
-    const startTrimPercent = parseInt(document.getElementById('startTrim').value, 10);
-    displayGPX(gpxDataGlobal, startTrimPercent, endTrimPercent);
-});
+startTrim.addEventListener('input', updateTrim);
+endTrim.addEventListener('input', updateTrim);
+downloadButton.addEventListener('click', downloadTrimmedGPX);

@@ -28,20 +28,44 @@
 ```
 GPS Overlay Toolkit
 ├─ GPX 2 SVG and SPL
-│  ├─ gpx-svg-spl-script.js
+│  ├─ gpx-core.js            (parsing, layouts, SPL and pause removal; no page code)
+│  ├─ gpx-svg-spl-script.js  (SVG drawing, inputs and downloads)
 │  ├─ gpx-svg-spl-styles.css
 │  └─ gpx-svg-spl.html
 ├─ GPX Trimmer
 │  ├─ gpx-trimmer-script.js
 │  ├─ gpx-trimmer-styles.css
 │  └─ gpx-trimmer.html
+├─ guide
+│  └─ index.html
 ├─ images
 │  ├─ YouTube Banner.png
 │  └─ youtube-icon.png
+├─ tests
+│  ├─ core.test.cjs          (unit tests of gpx-core.js)
+│  ├─ converter.browser.cjs  (browser test of both pages)
+│  └─ fixtures
+│     ├─ make-sample-ride.cjs
+│     └─ sample-ride.gpx
 ├─ index.html
 ├─ main-page-styles.css
+├─ package.json             (test scripts only; the site needs no build)
 └─ README.md
 ```
+
+---
+
+## 🧪 Tests
+
+The site itself needs no installation. The tests need Node.js 22 or newer:
+
+```
+npm install
+npx playwright install chromium
+npm test
+```
+
+`npm run test:unit` checks the GPX logic in Node against a synthetic sample ride (`tests/fixtures/sample-ride.gpx`). It covers dot sync on both graphics, true route proportions, timestamps and pause removal. `npm run test:browser` drives both pages in Chromium. The same tests run on every push and pull request in GitHub Actions.
 
 ---
 
