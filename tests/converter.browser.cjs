@@ -205,9 +205,9 @@ async function run() {
                 body: `window.mapsCreated = 0;
                     const layer = { on() { return layer; }, addTo() { return layer; }, getBounds() {} };
                     window.L = {
-                        map() { window.mapsCreated++; const map = { setView: () => map, removeLayer() {}, fitBounds() {} }; return map; },
+                        map() { window.mapsCreated++; const map = { setView: () => map, removeLayer() { window.preview = null; }, fitBounds() {} }; return map; },
                         tileLayer: () => ({ addTo() {} }),
-                        GPX: function () { return layer; }
+                        GPX: function (xml) { window.preview = xml; return layer; }
                     };`
             })
         );
@@ -223,6 +223,37 @@ async function run() {
         assert.equal(trimmed.name, 'sample-ride-trimmed.gpx');
         assert.deepEqual(keptPoints, allPoints.slice(95, 475));
         assert.doesNotMatch(trimmed.text, /\n\s*\n/);
+
+        const trimButton = page.locator('#downloadButton');
+        const trimStatus = page.locator('#trimStatus');
+        const expectBlocked = async () => {
+            assert.equal(await trimButton.isDisabled(), true);
+            assert.equal(await trimStatus.isVisible(), true);
+            assert.match(await trimStatus.textContent(), /\S/);
+            assert.equal(await page.evaluate(() => window.preview), null);
+        };
+        await page.locator('#startTrim').fill('75'); // crossed
+        await expectBlocked();
+        await page.locator('#endTrim').fill('75'); // equal
+        await expectBlocked();
+        await page.locator('#endTrim').fill('100');
+        assert.equal(await trimStatus.textContent(), '');
+        const restored = await download(page, '#downloadButton');
+        assert.deepEqual(restored.text.match(/<trkpt [^>]*>/g), allPoints.slice(712));
+        assert.equal(await page.evaluate(() => window.preview), restored.text);
+
+        const uploadTrack = times => fileInput.setInputFiles({ name: 'short.gpx', mimeType: 'application/gpx+xml', buffer: Buffer.from(gpx(times)) });
+        await uploadTrack([]);
+        await trimStatus.filter({ hasText: /no track points/i }).waitFor();
+        await expectBlocked();
+        await uploadTrack([0, 1, 2, 3]);
+        await page.locator('#downloadButton:enabled').waitFor();
+        await page.locator('#endTrim').fill('1'); // 0–1% of four points rounds to [0, 0)
+        await expectBlocked();
+        await page.locator('#endTrim').fill('25');
+        const single = await download(page, '#downloadButton');
+        assert.equal(single.text.match(/<trkpt /g).length, 1);
+        assert.match(single.text, /<ele>100<\/ele>/);
         assert.equal(await page.evaluate(() => window.mapsCreated), 1);
 
         assert.deepEqual(errors, []);

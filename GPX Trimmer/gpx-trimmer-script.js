@@ -4,6 +4,7 @@
 const fileInput = document.getElementById('fileInput');
 const startTrim = document.getElementById('startTrim');
 const endTrim = document.getElementById('endTrim');
+const trimStatus = document.getElementById('trimStatus');
 const downloadButton = document.getElementById('downloadButton');
 
 let sourceDocument = null; // the parsed GPX as loaded
@@ -13,12 +14,18 @@ let map = null;
 let gpxLayer = null;
 
 // Keep the track points from startPercent to endPercent (of all <trkpt> elements,
-// across every track segment) and return the serialized GPX
+// across every track segment). Return '' for an invalid or empty selection.
 function trimGPX(gpxDocument, startPercent, endPercent) {
+    if (!Number.isFinite(startPercent) || !Number.isFinite(endPercent)) return '';
+    if (startPercent < 0 || endPercent > 100 || startPercent >= endPercent) return '';
+
+    const count = gpxDocument.getElementsByTagName('trkpt').length;
+    const startIndex = Math.floor(count * (startPercent / 100));
+    const endIndex = Math.floor(count * (endPercent / 100));
+    if (startIndex === endIndex) return ''; // Different percentages can round to the same point.
+
     const trimmed = gpxDocument.cloneNode(true);
     const points = Array.from(trimmed.getElementsByTagName('trkpt'));
-    const startIndex = Math.floor(points.length * (startPercent / 100));
-    const endIndex = Math.floor(points.length * (endPercent / 100));
 
     points.forEach((point, i) => {
         if (i >= startIndex && i < endIndex) return;
@@ -33,6 +40,11 @@ function trimGPX(gpxDocument, startPercent, endPercent) {
 
 // The map is created once; later updates only swap the track layer
 function showOnMap(gpx) {
+    if (gpxLayer) {
+        map.removeLayer(gpxLayer);
+        gpxLayer = null;
+    }
+    if (!gpx) return;
     if (!map) {
         map = L.map('map').setView([0, 0], 2);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -40,17 +52,28 @@ function showOnMap(gpx) {
             attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
         }).addTo(map);
     }
-    if (gpxLayer) map.removeLayer(gpxLayer);
-    gpxLayer = new L.GPX(gpx, { async: true }).on('loaded', event => map.fitBounds(event.target.getBounds())).addTo(map);
+    gpxLayer = new L.GPX(gpx, { async: true }).on('loaded', event => {
+        if (event.target === gpxLayer) map.fitBounds(event.target.getBounds());
+    }).addTo(map);
 }
 
 function updateTrim() {
     if (!sourceDocument) return;
-    trimmedGPX = trimGPX(sourceDocument, parseInt(startTrim.value, 10), parseInt(endTrim.value, 10));
+    const start = startTrim.valueAsNumber;
+    const end = endTrim.valueAsNumber;
+    trimmedGPX = trimGPX(sourceDocument, start, end);
+    downloadButton.disabled = !trimmedGPX;
+    trimStatus.textContent = '';
+    if (!trimmedGPX) {
+        if (!sourceDocument.getElementsByTagName('trkpt').length) trimStatus.textContent = 'No track points found. Choose a GPX track.';
+        else if (start >= end) trimStatus.textContent = 'Set Start Trim before End Trim.';
+        else trimStatus.textContent = 'Widen the range to include at least one track point.';
+    }
     showOnMap(trimmedGPX);
 }
 
 function downloadTrimmedGPX() {
+    if (!trimmedGPX) return;
     const url = URL.createObjectURL(new Blob([trimmedGPX], { type: 'application/gpx+xml' }));
     const link = document.createElement('a');
     link.href = url;
