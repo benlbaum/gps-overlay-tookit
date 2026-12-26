@@ -254,6 +254,55 @@ async function run() {
         const single = await download(page, '#downloadButton');
         assert.equal(single.text.match(/<trkpt /g).length, 1);
         assert.match(single.text, /<ele>100<\/ele>/);
+
+        // The same selection spans two segments with or without a GPX prefix.
+        const ns = 'http://www.topografix.com/GPX/1/1';
+        for (const [prefix, declaration] of [['p:', `xmlns:p="${ns}"`], ['', `xmlns="${ns}"`], ['', '']]) {
+            const point = i => `<${prefix}trkpt lat="40.${i}" lon="-80"><${prefix}ele>${100 + i}</${prefix}ele>
+                <${prefix}time>2025-01-01T00:00:0${i}Z</${prefix}time></${prefix}trkpt>`;
+            const xml = `<${prefix}gpx ${declaration} xmlns:x="urn:test" version="1.1" creator="test">
+                <${prefix}metadata><${prefix}name>A &amp; B</${prefix}name>
+                    <${prefix}extensions><x:trkpt>keep</x:trkpt></${prefix}extensions>
+                </${prefix}metadata>
+                <${prefix}trk>
+                    <${prefix}trkseg>${point(0)}${point(1)}</${prefix}trkseg>
+                    <${prefix}trkseg>${point(2)}${point(3)}</${prefix}trkseg>
+                </${prefix}trk>
+            </${prefix}gpx>`;
+            await fileInput.setInputFiles({ name: 'segments.gpx', mimeType: 'application/gpx+xml', buffer: Buffer.from(xml) });
+            await page.waitForFunction(() => document.getElementById('endTrim').value === '100');
+            assert.equal(await trimStatus.textContent(), '');
+            await page.locator('#startTrim').fill('25');
+            await page.locator('#endTrim').fill('25');
+            await expectBlocked();
+            assert.match(await trimStatus.textContent(), /before End Trim/);
+            await page.locator('#endTrim').fill('75');
+            const { text } = await download(page, '#downloadButton');
+            const result = await page.evaluate(text => {
+                const doc = new DOMParser().parseFromString(text, 'text/xml');
+                const uri = doc.documentElement.namespaceURI;
+                const tags = (node, name) => Array.from(node.getElementsByTagNameNS(uri, name));
+                const pointData = (pt, find) => [pt.getAttribute('lat'), find(pt, 'ele')[0].textContent, find(pt, 'time')[0].textContent];
+                // Leaflet-GPX 2.1.0 looks up literal tag names in the preview XML.
+                const preview = new DOMParser().parseFromString(window.preview, 'text/xml');
+                const literal = (node, name) => Array.from(node.getElementsByTagName(name));
+                const track = literal(preview, 'trk')[0];
+                return {
+                    uri,
+                    prefix: doc.documentElement.prefix,
+                    name: tags(tags(doc, 'metadata')[0], 'name')[0].textContent,
+                    extension: doc.getElementsByTagNameNS('urn:test', 'trkpt')[0].textContent,
+                    segments: tags(doc, 'trkseg').map(seg => tags(seg, 'trkpt').map(pt => pointData(pt, tags))),
+                    preview: literal(track, 'trkseg').map(seg => literal(seg, 'trkpt').map(pt => pointData(pt, literal)))
+                };
+            }, text);
+            assert.equal(result.uri, declaration ? ns : null);
+            assert.equal(result.prefix, prefix ? 'p' : null);
+            assert.equal(result.name, 'A & B');
+            assert.equal(result.extension, 'keep');
+            assert.deepEqual(result.segments, [[['40.1', '101', '2025-01-01T00:00:01Z']], [['40.2', '102', '2025-01-01T00:00:02Z']]]);
+            assert.deepEqual(result.preview, result.segments);
+        }
         assert.equal(await page.evaluate(() => window.mapsCreated), 1);
 
         assert.deepEqual(errors, []);
